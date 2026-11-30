@@ -50,20 +50,11 @@ jobs:
             echo "This is a branch: $BRANCH_NAME"
             echo "branch=$BRANCH_NAME" >> $GITHUB_OUTPUT
             echo "env=$BRANCH_NAME" >> $GITHUB_OUTPUT
-            # base_env: the env whose base images the Dockerfile FROMs (e.g. globalops-base:<env>).
-            # Env branches use their own base image; a feature branch has no matching base image, so
-            # fall back to dev (whose base images always exist). The built image is still tagged by
-            # branch (env/build_id above), so feature builds never collide with or deploy as dev.
-            case "$BRANCH_NAME" in
-              dev|stage|prod|master) echo "base_env=$BRANCH_NAME" >> $GITHUB_OUTPUT ;;
-              *) echo "base_env=dev" >> $GITHUB_OUTPUT ;;
-            esac
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG_NAME=${GITHUB_REF#refs/tags/}
             echo "This is a tag: $TAG_NAME"
             echo "tag=$TAG_NAME" >> $GITHUB_OUTPUT
             echo "env=tag-${TAG_NAME}" >> $GITHUB_OUTPUT
-            echo "base_env=tag-${TAG_NAME}" >> $GITHUB_OUTPUT
           fi
 
       - name: Generate build ID
@@ -80,6 +71,53 @@ jobs:
           registry: ${{ secrets.REGISTRY_ADDRESS }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Resolve the base image env
+        id: base-env
+        env:
+          REGISTRY_ADDRESS: ${{ secrets.REGISTRY_ADDRESS }}
+          BRANCH_NAME: ${{ steps.branch-tag.outputs.branch }}
+          REF_ENV: ${{ steps.branch-tag.outputs.env }}
+        run: |
+          # base_env is the build-arg ENV, which picks the base images the Dockerfile FROMs
+          # (for example php83:${ENV}-noble). The built image is still tagged by env and build_id,
+          # so a feature build never collides with or deploys as dev.
+          # A git tag, or a branch whose own base images exist, keeps its own name, exactly as
+          # before. Only a branch whose base image is missing from the registry (a feature branch,
+          # whose build failed at the base pull before) falls back to dev.
+          base_env="$REF_ENV"
+          if [[ -n "$BRANCH_NAME" ]]; then
+            case "$BRANCH_NAME" in
+              dev|stage|prod|master|main|eng[0-9]|eng[0-9][0-9]|tag-*)
+                echo "Environment branch $BRANCH_NAME keeps its own base image" ;;
+              *)
+                images=$(grep -iE '^[[:space:]]*FROM[[:space:]]' Dockerfile 2>/dev/null \
+                  | awk '{for (i = 2; i <= NF; i++) if ($i !~ /^--/) { print $i; break }}' \
+                  | grep -E '\$\{?ENV\b' || true)
+                for image in $images; do
+                  image=${image//'${REGISTRY_ADDRESS}'/"$REGISTRY_ADDRESS"}
+                  image=${image//'$REGISTRY_ADDRESS'/"$REGISTRY_ADDRESS"}
+                  image=${image//'${ENV}'/"$BRANCH_NAME"}
+                  image=${image//'$ENV'/"$BRANCH_NAME"}
+                  shown=${image#"$REGISTRY_ADDRESS"/}
+                  if [[ "$image" == *'$'* ]]; then
+                    echo "Cannot resolve $shown, keeping base env $BRANCH_NAME"
+                    break
+                  fi
+                  if ! out=$(docker manifest inspect "$image" 2>&1 >/dev/null); then
+                    if grep -qiE 'no such manifest|manifest unknown|not found' <<< "$out"; then
+                      echo "Base image $shown does not exist, falling back to base env dev"
+                      base_env=dev
+                      break
+                    fi
+                    echo "Could not check $shown, keeping base env $BRANCH_NAME"
+                    break
+                  fi
+                done ;;
+            esac
+          fi
+          echo "base_env=$base_env"
+          echo "base_env=$base_env" >> $GITHUB_OUTPUT
 
       - name: Determine initial image tags
         id: determine-image-tags
@@ -101,7 +139,7 @@ jobs:
           IMAGE_FULL_TAG_LATEST: ${{ steps.determine-image-tags.outputs.latest }}
           IMAGE_FULL_TAG_BUILD_ID: ${{ steps.determine-image-tags.outputs.build_id }}
           REGISTRY_ADDRESS: ${{ secrets.REGISTRY_ADDRESS }}
-          ENV: ${{ steps.branch-tag.outputs.base_env }}
+          ENV: ${{ steps.base-env.outputs.base_env }}
         run: |
           docker build --build-arg "REGISTRY_ADDRESS=${REGISTRY_ADDRESS}" --build-arg "ENV=${ENV}" --build-arg "PIP_EXTRA_INDEX_URL=${{ secrets.PIP_EXTRA_INDEX_URL }}" -t "${IMAGE_FULL_TAG_SHA}" -t "${IMAGE_FULL_TAG_BRANCH}" -t "${IMAGE_FULL_TAG_BUILD_ID}" -t "${IMAGE_FULL_TAG_LATEST}" .
 
