@@ -6,6 +6,10 @@ on:
       IMAGE_REPOSITORY:
         required: true
         type: string
+      TAG_LATEST:
+        required: false
+        type: boolean
+        default: true
 
     secrets:
       REGISTRY_ADDRESS:
@@ -128,7 +132,9 @@ jobs:
         run: |
           echo "tag=$REGISTRY_ADDRESS/$IMAGE_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
           echo "branch=$REGISTRY_ADDRESS/$IMAGE_REPOSITORY:${{ steps.branch-tag.outputs.env }}" >> $GITHUB_OUTPUT
-          echo "latest=$REGISTRY_ADDRESS/$IMAGE_REPOSITORY:latest" >> $GITHUB_OUTPUT
+          if [[ "${{ inputs.TAG_LATEST }}" == "true" ]]; then
+            echo "latest=$REGISTRY_ADDRESS/$IMAGE_REPOSITORY:latest" >> $GITHUB_OUTPUT
+          fi
           echo "build_id=$REGISTRY_ADDRESS/$IMAGE_REPOSITORY:${{ steps.prep.outputs.BUILD_ID }}" >> $GITHUB_OUTPUT
 
       - name: Build image
@@ -141,7 +147,7 @@ jobs:
           REGISTRY_ADDRESS: ${{ secrets.REGISTRY_ADDRESS }}
           ENV: ${{ steps.base-env.outputs.base_env }}
         run: |
-          docker build --build-arg "REGISTRY_ADDRESS=${REGISTRY_ADDRESS}" --build-arg "ENV=${ENV}" --build-arg "PIP_EXTRA_INDEX_URL=${{ secrets.PIP_EXTRA_INDEX_URL }}" -t "${IMAGE_FULL_TAG_SHA}" -t "${IMAGE_FULL_TAG_BRANCH}" -t "${IMAGE_FULL_TAG_BUILD_ID}" -t "${IMAGE_FULL_TAG_LATEST}" .
+          docker build --build-arg "REGISTRY_ADDRESS=${REGISTRY_ADDRESS}" --build-arg "ENV=${ENV}" --build-arg "PIP_EXTRA_INDEX_URL=${{ secrets.PIP_EXTRA_INDEX_URL }}" -t "${IMAGE_FULL_TAG_SHA}" -t "${IMAGE_FULL_TAG_BRANCH}" -t "${IMAGE_FULL_TAG_BUILD_ID}" ${IMAGE_FULL_TAG_LATEST:+-t "${IMAGE_FULL_TAG_LATEST}"} .
 
       - name: Push image to Docker Registry
         if: github.event_name == 'push'
